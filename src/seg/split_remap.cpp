@@ -1,6 +1,7 @@
 #include "Types.h"
 #include "SlicedOutput.hpp"
 #include <cassert>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <vector>
@@ -57,7 +58,7 @@ std::vector<T> read_array(const char * filename)
 }
 
 template<typename T>
-remap_t<T> load_remap(const char * filename)
+remap_t<T> load_remap(const char * filename, const std::vector<std::pair<T, size_t>> & done)
 {
     std::vector<std::pair<T, T> > remap_vector = read_array<std::pair<T, T> >(filename);
     std::vector<T> segids;
@@ -68,6 +69,13 @@ remap_t<T> load_remap(const char * filename)
     std::transform(remap_vector.begin(), remap_vector.end(), std::back_inserter(segids), [](auto & p) -> T{
             return p.second;
     });
+    // An isolated or newly minted owner can finish without a remap pair.
+    // Keep its identity entry so the sliced size table still includes it.
+    if (std::getenv("ABISS_UNIT_OUTPUT")) {
+        for (const auto & entry : done) {
+            segids.push_back(entry.first);
+        }
+    }
     std::stable_sort(std::execution::par, segids.begin(), segids.end());
 
     std::cout << "create segids" << std::endl;
@@ -115,9 +123,8 @@ std::vector<std::pair<T, size_t> > load_seg(const char * filename)
 }
 
 template<typename T>
-void classify_segments(remap_t<T> & remap_data, const char * ongoing_fn, const char * done_fn)
+void classify_segments(remap_t<T> & remap_data, const char * ongoing_fn, const std::vector<std::pair<T, size_t>> & done)
 {
-    auto done = load_seg<seg_t>(done_fn);
     auto ongoing = load_seg<seg_t>(ongoing_fn);
     std::cout << "seg done:" << done.size() << std::endl;
     std::cout << "seg ongoing:" << ongoing.size() << std::endl;
@@ -221,8 +228,9 @@ void split_remap(const remap_t<T> & remap_data, size_t ac_offset, const std::str
 
 int main(int argc, char *argv[])
 {
-    auto remap_data = load_remap<seg_t>("localmap.data");
-    classify_segments(remap_data, "ongoing_size.data", "done_size.data");
+    auto done = load_seg<seg_t>("done_size.data");
+    auto remap_data = load_remap<seg_t>("localmap.data", done);
+    classify_segments(remap_data, "ongoing_size.data", done);
     size_t ac_offset = 0;
     std::cout << "remap size:" << remap_data.remaps.size() << std::endl;
     std::ifstream param_file(argv[1]);

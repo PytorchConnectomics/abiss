@@ -183,6 +183,13 @@ def generate_descedants(f, target=None):
         return descedants
 
 
+def remap_offsets(native_offset):
+    offsets = [native_offset]
+    if os.environ.get("ABISS_UNIT_OUTPUT") and os.path.isfile("owner_offsets.json"):
+        offsets.extend(read_inputs("owner_offsets.json"))
+    return offsets
+
+
 def download_slice(prefix, tag, offset):
     from cloudfiles import CloudFiles
     import binascii

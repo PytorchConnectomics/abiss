@@ -1,3 +1,4 @@
+#include <set>
 #include "types.hpp"
 #include "utils.hpp"
 #include "agglomeration.hpp"

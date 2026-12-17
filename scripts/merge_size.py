@@ -2,14 +2,13 @@ import sys
 import chunk_utils as cu
 
 def merge_size(ancestor_tags, offset):
-    content = b''
-    for a in ancestor_tags:
-        payload = cu.download_slice('remap/size', a, offset)
-        if payload:
-            content += payload
-
-    with open('size.data','wb') as out:
-        out.write(content)
+    offsets = cu.remap_offsets(offset)
+    with open('size.data', 'wb') as out:
+        for a in ancestor_tags:
+            for key in offsets:
+                payload = cu.download_slice('remap/size', a, key)
+                if payload:
+                    out.write(payload)
 
 param = cu.read_inputs(sys.argv[1])
 #print(ancestors)

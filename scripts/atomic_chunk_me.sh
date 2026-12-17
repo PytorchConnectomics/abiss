@@ -33,6 +33,9 @@ do
     try cat boundary_"$i"_"$output_chunk".data >> frozen.data
 done
 
+if [ -n "${ABISS_UNIT_OUTPUT:-}" ] && [ ! -e ns.data ]; then
+    die "acme must be built with -DEXTRACT_SIZE=ON"
+fi
 try touch ns.data
 try touch ongoing_semantic_labels.data
 try touch ongoing_nuclei_labels.data

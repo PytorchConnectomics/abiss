@@ -123,3 +123,78 @@ Competitive growth refines a fused watershed object; it does not force all
 fragments carrying the same nucleus id to merge. The ordinary affinity RAG
 still decides which compatible fragments attach to each separated soma, while
 the nucleus records veto every later merge between different identities.
+
+## Portable CPU units
+
+`scripts/abiss_tasks` exports a deterministic CPU graph and runs it standalone.
+A host can also call the same Python worker once per ready unit. The legacy
+batch scripts remain available. The worker never starts a batch, provisions a
+machine, updates a Redis flag or writes into a shared output volume.
+
+### Run an existing PyTC parameter file locally
+
+Use Linux, Python 3.10+, the ABISS native build dependencies and the Python
+dependencies used in the Dockerfile, including chunk-iterator, cloud-volume,
+zstandard, h5py, numpy and scikit-image. Native units use GNU Parallel, taskset,
+zstd, tar and a local filesystem. Use paths without whitespace for native work.
+Build all targets from this checkout with size extraction enabled.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_SIZE=ON
+cmake --build build -j 2 --target ws ws2 ws3 acme meme agg assort split_remap size_map
+export PYTHONPATH="$PWD/scripts${PYTHONPATH:+:$PYTHONPATH}"
+python -m abiss_tasks plan params.json plan.json --build build --memory-mib 4096
+python -m abiss_tasks run plan.json local-run
+python -m abiss_tasks verify plan.json local-run
+ABISS_TEST_BUILD="$PWD/build" python -m pytest -q tests/test_portable_units.py
+```
+
+Use the resolved ABISS JSON from PyTC. Set integer XYZ `BBOX` (half open),
+`CHUNK_SIZE`, `AFF_PATH`, and explicit `WS_HIGH_THRESHOLD`, `WS_LOW_THRESHOLD`,
+`WS_SIZE_THRESHOLD`, `WS_DUST_THRESHOLD`, `AGG_THRESHOLD` and
+`REMAP_SIZE_MAP_THRESHOLD`. Set `NUC_PATH` and the transform and physical voxel
+size described above to include competition. Omit `NUC_PATH` to skip it.
+`--replay` starts at an existing uint64 `WS_PATH` and ends at the competition
+manifest. Replay needs both affinity and nuclei and no native build.
+Use a new plan filename and run directory each time.
+
+Use trusted immutable absolute local inputs. Scalar HDF5 arrays are ZYX and
+affinities are CZYX, with optional `::dataset` suffix. File inputs are hashed
+at planning and validation. Directory inputs require an authoritative
+`manifest.json` at their root. The worker relies on that identity and the
+immutability of the members. The plan pins parameters, scripts and native
+executables. Use the same Python environment and external tools throughout.
+Only non-overlapping mean agglomeration with the standard build is supported.
+Ground truth, cleft outputs, adjusted affinity writes and chunked aggregation
+exports are excluded. The per-worker memory estimate is caller supplied.
+
+### Contract for a host
+
+- Call `abiss_tasks.validate(spec)` before dispatch. Keep the task definitions
+  and inputs immutable. Run one call per process at a time. Each task declares
+  its `id`, `needs`, group, CPU slots and memory estimate. The planner uses the
+  native chunk iterator, all ancestor slices, and the positive XYZ halo.
+- Call `execute(spec, task, inputs, directory)` with a fresh absolute path.
+  Map each prerequisite ID to its committed `directory` and `result`. Call
+  `verify(spec, task, inputs, directory, result)` before committing the result.
+  Re-verify on resume. A receipt binds the inputs, plan, output hashes, elapsed
+  time and process high-water marks. Keep all committed directories intact.
+- `remap` produces disjoint Fortran-order XYZ uint64 cores and, with nuclei,
+  exact sorted integer support triples together. Counting clips nearest-neighbor
+  support to real source bounds in Z slabs of 16, with a fail-closed cap of
+  one million distinct pairs per core. The scan reduces complete coverage
+  before computing shares. Its verified count expands the flood template into
+  `flood.0` through `flood.(count-1)`. Add `index` to each child and append their
+  IDs to the join's prerequisites. Zero produces a direct scan-to-merge edge.
+- The merge validates territories and gates mean. The portable final remap
+  also fetches slices for minted owners and retains completed IDs without
+  remap pairs, so a missing size cannot silently discard an isolated owner.
+  The final task publishes `seg.cores.json` and `size.cores.json`. Read them
+  with `volume_backends.open_volume(path)[x0:x1, y0:y1, z0:z1]`. The last
+  dimension is the single channel. The indexes refer to immutable raw files
+  and require the same filesystem paths. Budget disk for uncompressed labels,
+  attempts and intermediate archives. There is no garbage collector.
+
+The standalone runner traverses the graph serially. The integration tests
+cover small generated inputs. Large-volume parity, memory limits enforced by
+a container, and object-store execution require separate validation.

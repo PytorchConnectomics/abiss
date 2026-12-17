@@ -3,17 +3,15 @@ import os
 import chunk_utils as cu
 
 def merge_remaps(prefixes, ancestor_tags, offset):
-    content = b''
-    for a in ancestor_tags:
-        for p in prefixes:
-            payload = cu.download_slice(p, a, offset)
-            if payload:
-                content += payload
-
-    with open('remap.data','wb') as out:
-        out.write(content)
-
-    return len(content)
+    offsets = cu.remap_offsets(offset)
+    with open('remap.data', 'wb') as out:
+        for a in ancestor_tags:
+            for p in prefixes:
+                for key in offsets:
+                    payload = cu.download_slice(p, a, key)
+                    if payload:
+                        out.write(payload)
+        return out.tell()
 
 param = cu.read_inputs(sys.argv[1])
 global_param = cu.read_inputs(os.environ['PARAM_JSON'])

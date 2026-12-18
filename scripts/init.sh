@@ -105,6 +105,10 @@ try source $SECRETS/config.sh
 
 COMPRESS_CMD="zstd -9 --rm -T0"
 PARALLEL_CMD="parallel --halt 2 -j ${ncpus}"
+if [ -n "${ABISS_UNIT_OUTPUT:-}" ]; then
+    COMPRESS_CMD="zstd -9 --rm -T1"
+    PARALLEL_CMD="parallel --halt 2 -j 1"
+fi
 COMPRESSED_EXT="zst"
 META=""
 

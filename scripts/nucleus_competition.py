@@ -908,14 +908,15 @@ def _prepare_units(units, stats, shares, watershed, settings, bounds):
     return protected_owners, qualified_segment_labels, prepared
 
 
-def scan_stage(params, param_path, run_id):
+def scan_stage(params, param_path, run_id, *, support=None, fingerprints=None):
     settings = _settings(params)
     run_dir = _run_dir(params, run_id)
     run_dir.mkdir(parents=True, exist_ok=False)
     timer = _PhaseTimer()
 
     with timer.phase("fingerprint_inputs"):
-        fingerprints = input_fingerprints(params, param_path)
+        if fingerprints is None:
+            fingerprints = input_fingerprints(params, param_path)
     with timer.phase("open_inputs"):
         _affinity, watershed, nucleus = _open_inputs(params, affinity=False)
 
@@ -937,13 +938,16 @@ def scan_stage(params, param_path, run_id):
         flush=True,
     )
     with timer.phase("map_to_watershed"):
-        histograms = nucleus_segment_histograms(
-            nucleus,
-            watershed,
-            stats,
-            settings["ratio_zyx"],
-            settings["offset_zyx"],
-        )
+        if support is None:
+            histograms = nucleus_segment_histograms(
+                nucleus,
+                watershed,
+                stats,
+                settings["ratio_zyx"],
+                settings["offset_zyx"],
+            )
+        else:
+            histograms = support(stats, settings["ratio_zyx"])
     with timer.phase("contact_detection"):
         targets, shares = qualifying_targets(histograms, stats, settings["min_share"])
         units, bridges = contact_units(

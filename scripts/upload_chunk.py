@@ -13,6 +13,14 @@ print(fn)
 bbox = param["bbox"]
 sizes = tuple([bbox[i+3]-bbox[i] for i in range(3)])
 fp = np.memmap(fn, dtype=np.uint64, mode='r', shape=sizes, order='F')
+if os.environ.get("ABISS_UNIT_OUTPUT"):
+    if global_param.get("REMOVE_SMALL_SEGMENTS", False) and os.environ["STAGE"] == "agg":
+        size = np.memmap("size_map.data", dtype=np.uint8, mode="r", shape=sizes, order="F")
+        fp = np.memmap(fn, dtype=np.uint64, mode="r+", shape=sizes, order="F")
+        fp[size > 0] = 0
+        fp.flush()
+    os.replace(fn, os.path.join(os.environ["ABISS_UNIT_OUTPUT"], "labels.raw"))
+    sys.exit(0)
 data = np.array(fp[:])
 if global_param.get("REMOVE_SMALL_SEGMENTS", False) and os.environ["STAGE"] == "agg":
     fn_size = "size_map.data"

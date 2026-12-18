@@ -871,6 +871,11 @@ def open_volume(path, **kwargs):
     single-scale adapters when they would change what gets read (see below).
     """
     text = str(path)
+    if text.endswith(".cores.json"):
+        from abiss_tasks.cores import CoreVolume
+        if kwargs.get("writable"):
+            raise ValueError("committed ABISS cores are read-only")
+        return CoreVolume(text)
     convention = kwargs.pop("convention", None)
     restore = kwargs.pop("restore_sigmoid_scale", None)
     # Pop before the CloudVolume fallback: `writable` is ours, and forwarding it to

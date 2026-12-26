@@ -26,6 +26,7 @@
 #include <iostream>
 #include <fstream>
 #include <limits>
+#include <utility>
 #include <vector>
 #include <execution>
 #include <future>
@@ -260,7 +261,6 @@ struct agglomeration_output_t
     std::vector<edge_t<T> > rej_rg_vector;
     std::vector<edge_t<T> > sem_rg_vector;
     std::vector<edge_t<T> > nuc_rg_vector;
-    std::vector<edge_t<T> > merged_rg_vector;
     std::vector<edge_t<T> > twig_rg_vector;
     std::vector<std::pair<seg_t, seg_t> > remap;
 };
@@ -432,8 +432,11 @@ void merge_edges(agglomeration_data_t<T, Compare> & agg_data, size_t offset)
 }
 
 template <class T, class Compare = std::greater<T> >
-void remap_edges(agglomeration_data_t<T, Compare> & agg_data, std::vector<std::vector<std::pair<seg_t, seg_t> > > & remaps, size_t offset)
+void remap_edges(agglomeration_data_t<T, Compare> & agg_data, std::vector<std::vector<std::pair<seg_t, seg_t> > > remaps, size_t offset)
 {
+    auto & rg_vector = agg_data.rg_vector;
+    if (offset == rg_vector.size()) return;
+
     RemapTable<seg_t> remapTable;
     std::cout << "merge " << remaps.size() << " tables!" << std::endl;
     for (auto & m: remaps) {
@@ -441,23 +444,11 @@ void remap_edges(agglomeration_data_t<T, Compare> & agg_data, std::vector<std::v
             remapTable.updateRemap(p.first, p.second);
         }
     }
-    auto remap = remapTable.globalMap();
-    std::cout << remap.size() << " remaps" << std::endl;
-    auto & rg_vector = agg_data.rg_vector;
-    std::for_each(std::execution::par, rg_vector.begin()+offset, rg_vector.end(), [&remap](auto & a) {
-            auto search0 = remap.find(a.v0);
-            auto search1 = remap.find(a.v1);
-            if (search0 != remap.end()) {
-                a.v0 = search0->second;
-            }
-            if (search1 != remap.end()) {
-                a.v1 = search1->second;
-            }
-            if (a.v1 < a.v0) {
-                auto tmp = a.v1;
-                a.v1 = a.v0;
-                a.v0 = tmp;
-            }
+    std::for_each(std::execution::par, rg_vector.begin()+offset, rg_vector.end(), [&remapTable](auto & a) {
+            const auto u = remapTable.globalID(a.v0);
+            const auto v = remapTable.globalID(a.v1);
+            a.v0 = std::min(u, v);
+            a.v1 = std::max(u, v);
     });
 }
 
@@ -489,9 +480,9 @@ std::vector<seg_t> extract_cc(const agglomeration_data_t<T, Compare> & agg_data,
     }
 #endif
 
-    std::vector<seg_t> cc_rank(seg_indices.size());
+    std::vector<uint8_t> cc_rank(seg_indices.size());
     std::vector<seg_t> cc_parent(seg_indices.size());
-    boost::disjoint_sets<seg_t*, seg_t*> cc_sets(&cc_rank[0], &cc_parent[0]);
+    boost::disjoint_sets<uint8_t*, seg_t*> cc_sets(cc_rank.data(), cc_parent.data());
     for (size_t i = 0; i != seg_indices.size(); i++) {
         cc_sets.make_set(i);
     }
@@ -508,104 +499,39 @@ std::vector<seg_t> extract_cc(const agglomeration_data_t<T, Compare> & agg_data,
         }
     }
 
-    std::vector<seg_t> idx(seg_indices.size());
-    std::iota(idx.begin(), idx.end(), static_cast<seg_t>(0));
-    cc_sets.compress_sets(idx.cbegin(), idx.cend());
-    std::cout << "connect components: " << cc_sets.count_sets(idx.cbegin(), idx.cend()) << std::endl;
+    for (size_t i = 0; i < cc_parent.size(); ++i)
+        cc_parent[i] = cc_sets.find_set(i);
     return cc_parent;
 }
 
-template<typename T>
-std::vector<std::pair<seg_t, size_t> > cc_edge_offsets(std::vector<edge_t<T> > rg_vector, std::vector<seg_t> & ccids)
+template<class T, class Compare>
+std::vector<size_t> partition_rg(agglomeration_data_t<T, Compare>& data,
+                                 const T& threshold, size_t min_size)
 {
-    seg_t ccid = std::numeric_limits<seg_t>::max();
-    std::vector<std::pair<seg_t, size_t> > cc_edges;
-    if (rg_vector.empty()) {
-        return cc_edges;
-    }
-    size_t i = 1;
-    for (; i != rg_vector.size(); i++) {
-        const auto & e_prev = rg_vector[i-1];
-        const auto & e = rg_vector[i];
-        if (ccids[e.v0] != ccids[e.v1]) {
-            cc_edges.emplace_back(ccid, i);
-            break;
-        }
-        if (ccids[e_prev.v0] != ccids[e.v0]) {
-            cc_edges.emplace_back(ccids[e_prev.v0], i);
-        }
-    }
-    if (i == rg_vector.size() and (cc_edges.empty() or (i-1) != cc_edges.back().second)) {
-        cc_edges.emplace_back(ccid, rg_vector.size());
-    }
-    return cc_edges;
-}
+    const auto ids = extract_cc(data, threshold);
+    std::vector<size_t> sizes(ids.size());
+    size_t largest = 0;
+    for (auto id : ids)
+        largest = std::max(largest, ++sizes[id]);
+    if (largest < 2 || largest < min_size) return {};
 
-template<typename T>
-void partition_rg(std::vector<edge_t<T> > & rg_vector, const std::vector<seg_t> & ccids, const std::vector<std::pair<seg_t, size_t> > & cc_queue)
-{
-    std::stable_sort(std::execution::par, std::begin(rg_vector), std::end(rg_vector), [&](auto & a, auto & b) {
-            seg_t a0 = ccids[a.v0];
-            seg_t a1 = ccids[a.v1];
-            seg_t b0 = ccids[b.v0];
-            seg_t b1 = ccids[b.v1];
-            if (a0 == a1) {
-                if (b0 == b1) {
-                    auto r1 = std::lower_bound(cc_queue.begin(), cc_queue.end(), a0, [](const auto & p, seg_t target) {return p.first < target;});
-                    auto r2 = std::lower_bound(cc_queue.begin(), cc_queue.end(), b0, [](const auto & p, seg_t target) {return p.first < target;});
-                    if (r1 == cc_queue.end() or (*r1).first != a0) {
-                        std::cout << "failed binary search 1" << std::endl;
-                        std::abort();
-                    }
-                    if (r2 == cc_queue.end() or (*r2).first != b0) {
-                        std::cout << "failed binary search 2" << std::endl;
-                        std::abort();
-                    }
-                    return ((*r1).second > (*r2).second) || ((*r1).second == (*r2).second && std::distance(cc_queue.begin(), r1) < std::distance(cc_queue.begin(), r2));
-                }
-                return true;
-            }
-            return false;
-    });
-    std::cout << "finished partition the edges" << std::endl;
-}
-
-std::vector<std::pair<seg_t, size_t> > sorted_components(std::vector<seg_t> ccids)
-{
-    std::stable_sort(std::execution::par, ccids.begin(), ccids.end());
-    std::vector<std::pair<seg_t, size_t> > cc_comps;
-
-    if (ccids.empty()) {
-        std::cerr << "no segments, empty chunk???" << std::endl;
-        return cc_comps;
-    }
-    seg_t cc = ccids[0];
-    size_t count = 0;
-    for (const auto id: ccids) {
-        if (id != cc) {
-            if (count > 1) {
-                cc_comps.emplace_back(cc, count);
-            }
-            cc = id;
-            count = 0;
-        }
-        count += 1;
-    }
-
-    if (count > 1) {
-        cc_comps.emplace_back(cc, count);
-    }
-
-    if (cc_comps.empty()) {
-        std::cerr << "no connect components" << std::endl;
-        return cc_comps;
-    }
-
-    std::stable_sort(std::execution::par, cc_comps.begin(), cc_comps.end(), [](auto & a, auto & b) {
-        return a.first < b.first;
+    // Keep each component together, largest first. Cross-component edges wait for remapping.
+    auto& edges = data.rg_vector;
+    std::stable_sort(std::execution::par, edges.begin(), edges.end(), [&](const auto& a, const auto& b) {
+        const auto u = ids[a.v0], v = ids[b.v0];
+        if (u != ids[a.v1]) return false;
+        if (v != ids[b.v1]) return true;
+        return sizes[u] != sizes[v] ? sizes[u] > sizes[v] : u < v;
     });
 
-    return cc_comps;
+    std::vector<size_t> ends;
+    for (size_t i = 0; i < edges.size(); ++i) {
+        const auto id = ids[edges[i].v0];
+        if (id != ids[edges[i].v1]) break;
+        if (i == 0 || id != ids[edges[i-1].v0]) ends.push_back(i + 1);
+        else ends.back() = i + 1;
+    }
+    return ends;
 }
 
 template <class T, class Compare = std::greater<T>, class Plus = std::plus<T>, class Limits = std::numeric_limits<T> >
@@ -922,7 +848,6 @@ inline agglomeration_output_t<T> agglomerate_cc(agglomeration_data_t<T, Compare>
                 std::swap(nuc_ids[v0], nuc_ids[s]);
             }
 
-            output.merged_rg_vector.push_back(*(e.edge));
             if (v0 == s) {
                 output.remap.emplace_back(v1, s);
             } else if (v1 == s) {
@@ -994,7 +919,7 @@ inline agglomeration_output_t<T> agglomerate_cc(agglomeration_data_t<T, Compare>
                     incident[v1].emplace(v,e0);
                 }
             }
-            incident[v0].clear();
+            std::exchange(incident[v0], {});
         }
     }
     return output;
@@ -1161,61 +1086,23 @@ inline void agglomerate(const char * rg_filename, const char * fs_filename, cons
         T const target_threshold = T(target_th,1);
         std::vector<std::future<agglomeration_output_t<T> > > fs;
 
-        auto ccids = extract_cc<T, Compare>(agg_data, target_threshold);
-        auto cc_queue = sorted_components(ccids);
-
-        auto m = std::max_element(std::execution::par, cc_queue.begin(), cc_queue.end(), [](const auto & a, const auto & b) {
-                return a.second < b.second;
-        });
-
-        if ((cc_queue.empty() or (*m).second < min_cc_threshold) and target_th != th) {
-            std::cout << "No large CC found in " << rg_vector.size() << " edges" << std::endl;
-            target_th -= agg_step;
-            if (target_th < th) {
-                target_th = th;
-            }
+        const auto ends = partition_rg(agg_data, target_threshold, target_th == th ? 0 : min_cc_threshold);
+        if (ends.empty()) {
+            if (target_th == th) break;
+            target_th = std::max(th, target_th - agg_step);
             continue;
         }
 
-        if (cc_queue.empty()) {
-            std::cout << "no connect component, nothing to agglomerate" << std::endl;
-            break;
-        }
-
-        partition_rg(rg_vector, ccids, cc_queue);
-        auto cc_edges = cc_edge_offsets(rg_vector, ccids);
-        std::cout << "cc_queue: " << cc_queue.size() << std::endl;
-        std::cout << "cc_edges: " << cc_edges.size() << std::endl;
-
-        size_t total_size = cc_edges.back().second;
+        const size_t total_size = ends.back();
         std::cout << "number of active edges: " << total_size << std::endl;
-
-        size_t package_size = total_size/ncpus;
-        if (package_size < min_edge_threshold) {
-            package_size = min_edge_threshold;
-        }
-
-        SetContainer<seg_t> processed_cc;
-        SetContainer<seg_t> target_cc;
-        auto target_size = 0;
-
-        if (seg_indices.size() < min_edge_threshold or cc_edges[0].second < min_edge_threshold) {
-            fs.push_back(std::async(std::launch::async, agglomerate_cc<T, Compare, Plus, Limits>, std::ref(agg_data), 0, total_size, target_threshold));
-        } else {
-            size_t startpos = 0;
-            size_t offset = 0;
-            for (auto & [k, v]: cc_edges) {
-                offset = v;
-                if ((offset - startpos) >= package_size) {
-                    fs.push_back(std::async(std::launch::async, agglomerate_cc<T, Compare, Plus, Limits>, std::ref(agg_data), startpos, offset, target_threshold));
-                    std::cout << "submiting cc package from " << startpos << " to " << offset << std::endl;
-                    startpos = offset;
-                }
-            }
-            if (startpos != total_size) {
-                std::cout << "submiting remaining cc from " << startpos << " to " << offset << std::endl;
-                fs.push_back(std::async(std::launch::async, agglomerate_cc<T, Compare, Plus, Limits>, std::ref(agg_data), startpos, total_size, target_threshold));
-            }
+        const bool serial = seg_indices.size() < min_edge_threshold || ends.front() < min_edge_threshold;
+        const size_t package_size = serial ? total_size : std::max(total_size / ncpus, min_edge_threshold);
+        size_t start = 0;
+        for (size_t end : ends) {
+            if (end - start < package_size && end != total_size) continue;
+            fs.push_back(std::async(std::launch::async, agglomerate_cc<T, Compare, Plus, Limits>,
+                                    std::ref(agg_data), start, end, target_threshold));
+            start = end;
         }
 
         std::vector<std::vector<std::pair<seg_t, seg_t> > >remaps;
@@ -1249,26 +1136,25 @@ inline void agglomerate(const char * rg_filename, const char * fs_filename, cons
                 of_twig.write(reinterpret_cast<const char *>(&(seg_indices[e.v1])), sizeof(seg_t));
                 write_edge(of_twig, e.w);
             }
-            remaps.push_back(o.remap);
-            mst_size += o.merged_rg_vector.size();
+            mst_size += o.remap.size();
+            remaps.push_back(std::move(o.remap));
             residue_size += o.res_rg_vector.size();
         }
         std::cout << "finish agglomeration connect components" << std::endl;
 
-        remap_edges<T, Compare>(agg_data, remaps, total_size);
+        if (target_th == th) {
+            std::exchange(agg_data.incident, {});
+        } else {
+            std::for_each(std::execution::par, agg_data.incident.begin(), agg_data.incident.end(), [](auto & d) {d.clear();});
+        }
+        remap_edges<T, Compare>(agg_data, std::move(remaps), total_size);
         merge_edges<T, Compare, Plus, Limits>(agg_data, total_size);
-        std::for_each(std::execution::par, agg_data.incident.begin(), agg_data.incident.end(), [](auto & d) {d.clear();});
         if (target_th == th) {
             std::cout << "stop agglomeration" << std::endl;
-            target_th -= agg_step;
-        } else {
-            if ((target_th - th) > (agg_step*1.5)) {
-                target_th -= agg_step;
-            } else {
-                target_th = th;
-            }
-            std::cout << "next agglomeration threshold:" << target_th << std::endl;
+            break;
         }
+        target_th = (target_th - th) > agg_step * 1.5 ? target_th - agg_step : th;
+        std::cout << "next agglomeration threshold:" << target_th << std::endl;
     }//while
     assert(!of_mst.bad());
     assert(!of_remap.bad());

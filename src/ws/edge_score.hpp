@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -18,8 +17,6 @@ struct EdgeScoreConfig {
     float percentile = 0.0f;  // [0,100], only used when mode == PERCENTILE
 };
 
-// Parse CLI string to config.
-// Accepted formats: "max", "mean", "pNN" (e.g. "p75", "p90.5")
 inline EdgeScoreConfig parse_edge_score_config(const std::string& s) {
     EdgeScoreConfig cfg;
     if (s == "max") {
@@ -40,29 +37,12 @@ inline EdgeScoreConfig parse_edge_score_config(const std::string& s) {
     return cfg;
 }
 
-// Compute a single score from a vector of affinities for one edge pair.
-// The vector may be reordered (nth_element is not stable).
-template <typename F>
-inline F compute_edge_score(std::vector<F>& affinities, const EdgeScoreConfig& cfg) {
-    if (affinities.empty()) return F(0);
-
-    switch (cfg.mode) {
-        case EdgeScoreMode::MAX:
-            return *std::max_element(affinities.begin(), affinities.end());
-
-        case EdgeScoreMode::MEAN: {
-            F sum = std::accumulate(affinities.begin(), affinities.end(), F(0));
-            return sum / static_cast<F>(affinities.size());
-        }
-
-        case EdgeScoreMode::PERCENTILE: {
-            size_t n = affinities.size();
-            size_t k = static_cast<size_t>(
-                cfg.percentile / 100.0f * static_cast<float>(n - 1) + 0.5f);
-            if (k >= n) k = n - 1;
-            std::nth_element(affinities.begin(), affinities.begin() + k, affinities.end());
-            return affinities[k];
-        }
-    }
-    return F(0);
+template<typename F>
+F percentile_score(std::vector<F>& values, float percentile)
+{
+    const size_t last = values.size() - 1;
+    const size_t k = static_cast<size_t>(percentile / 100.0f * static_cast<float>(last) + 0.5f);
+    auto nth = values.begin() + std::min(k, last);
+    std::nth_element(values.begin(), nth, values.end());
+    return *nth;
 }

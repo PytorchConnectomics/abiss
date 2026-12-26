@@ -1,4 +1,3 @@
-#include <set>
 #include "types.hpp"
 #include "utils.hpp"
 #include "agglomeration.hpp"
@@ -14,45 +13,14 @@
 #include <execution>
 
 template<typename T>
-std::vector<std::pair<T, T> > load_remaps(size_t data_size)
+std::vector<T> consume(const char* path, size_t count)
 {
-    std::vector<std::pair<T, T> > remap_vector;
-    if (data_size > 0) {
-        MMArray<std::pair<T, T>, 1> remap_data("ongoing.data", std::array<size_t, 1>({data_size}));
-        auto data = remap_data.data();
-        std::copy(std::begin(data), std::end(data), std::back_inserter(remap_vector));
-        std::filesystem::remove("ongoing.data");
-        std::stable_sort(std::execution::par, std::begin(remap_vector), std::end(remap_vector), [](auto & a, auto & b) { return std::get<0>(a) < std::get<0>(b); });
-    }
-    return remap_vector;
-}
-
-template<typename T>
-std::vector<std::pair< T, size_t> >  load_sizes(size_t data_size)
-{
-    if (data_size > 0) {
-        MMArray<std::pair<T, size_t>, 1> count_data("counts.data",std::array<size_t, 1>({data_size}));
-        auto counts = count_data.data();
-        std::vector<std::pair<T, size_t> > sizes(counts.begin(), counts.end());
-        std::filesystem::remove("counts.data");
-        return sizes;
-    } else {
-        return std::vector<std::pair<T, size_t> >();
-    }
-}
-
-template<typename ID, typename F>
-region_graph<ID,F> load_dend(size_t data_size)
-{
-    if (data_size > 0) {
-        MMArray<std::tuple<F, ID, ID>, 1> dend_data("dend.data",std::array<size_t, 1>({data_size}));
-        auto dend_tuple = dend_data.data();
-        region_graph<ID, F> rg(dend_tuple.begin(), dend_tuple.end());
-        std::filesystem::remove("dend.data");
-        return rg;
-    } else {
-        return region_graph<ID,F>();
-    }
+    if (!count) return {};
+    MMArray<T, 1> file(path, {count});
+    const auto data = file.data();
+    std::vector<T> records(data.begin(), data.end());
+    std::filesystem::remove(path);
+    return records;
 }
 
 template<typename ID, typename F>
@@ -61,8 +29,8 @@ process_chunk_borders(size_t face_size, std::vector<std::pair<ID, size_t> > & si
 {
     std::vector<size_t> sizes;
     std::vector<ID> segids;
-    sizes.reserve(size_pairs.size());
-    segids.reserve(size_pairs.size());
+    sizes.reserve(size_pairs.size() + 1);
+    segids.reserve(size_pairs.size() + 1);
     segids.push_back(0);
     sizes.push_back(0);
     std::stable_sort(std::execution::par, std::begin(size_pairs), std::end(size_pairs), [](auto & a, auto & b) { return a.first < b.first; });
@@ -82,15 +50,11 @@ process_chunk_borders(size_t face_size, std::vector<std::pair<ID, size_t> > & si
     std::cout << "populate maps in " << elapsed_secs << " seconds" << std::endl;
 
     using traits = watershed_traits<ID>;
-    using rank_t = MapContainer<ID,std::size_t>;
-    using parent_t = MapContainer<ID,ID>;
-    std::vector<ID> rank(sizes.size());
+    std::vector<uint8_t> rank(sizes.size());
     std::vector<ID> parent(sizes.size());
-    boost::disjoint_sets<ID*, ID*> sets(&rank[0], &parent[0]);
+    boost::disjoint_sets<uint8_t*, ID*> sets(rank.data(), parent.data());
 
     std::vector<F> descent(sizes.size(), high_threshold);
-
-    sets.make_set(0);
 
     for (size_t i = 0; i != segids.size(); i++) {
         sets.make_set(i);
@@ -100,152 +64,48 @@ process_chunk_borders(size_t face_size, std::vector<std::pair<ID, size_t> > & si
     MapContainer<id_pair<ID>, F, HashFunction<id_pair<ID> > > edges;
 
     begin = clock();
-    std::vector<ID> vfi;
-    std::vector<ID> vfo;
-    std::vector<ID> vbi;
-    std::vector<ID> vbo;
-    auto conn_data = MMArray<F, 1>("aff_b.data", std::array<size_t, 1>({face_size}));
-    auto conn = conn_data.data();
-{
-    auto fi_data = MMArray<ID, 1>("seg_fi.data", std::array<size_t, 1>({face_size}));
-    auto fo_data = MMArray<ID, 1>("seg_fo.data", std::array<size_t, 1>({face_size}));
-    auto bi_data = MMArray<ID, 1>("seg_bi.data", std::array<size_t, 1>({face_size}));
-    auto bo_data = MMArray<ID, 1>("seg_bo.data", std::array<size_t, 1>({face_size}));
-
-    auto fi = fi_data.data();
-    auto fo = fo_data.data();
-    auto bi = bi_data.data();
-    auto bo = bo_data.data();
-    vfi.resize(fi.size(), 0);
-    vfo.resize(fo.size(), 0);
-    vbi.resize(bi.size(), 0);
-    vbo.resize(bo.size(), 0);
-
-    std::transform(std::execution::par, fi.begin(), fi.end(), vfi.begin(), [&segids](ID a){
-            auto it = std::lower_bound(segids.begin(), segids.end(), a);
-            if (it == segids.end()) {
-                std::cerr << "Should not happen, face element does not exist: " << a << std::endl;
-                std::abort();
+    auto local_id = [&segids](ID id) -> ID {
+        const auto it = std::lower_bound(segids.begin(), segids.end(), id);
+        if (it == segids.end() || *it != id) {
+            std::cerr << "Missing segment size for " << id << std::endl;
+            std::abort();
+        }
+        return it - segids.begin();
+    };
+    auto load_face = [&](const char* file) {
+        MMArray<ID, 1> face(file, {face_size});
+        const auto data = face.data();
+        std::vector<ID> ids(face_size);
+        std::transform(std::execution::par, data.begin(), data.end(), ids.begin(), local_id);
+        return ids;
+    };
+    {
+        const auto fi = load_face("seg_fi.data");
+        const auto fo = load_face("seg_fo.data");
+        const auto bi = load_face("seg_bi.data");
+        const auto bo = load_face("seg_bo.data");
+        MMArray<F, 1> affinities("aff_b.data", {face_size});
+        const auto conn = affinities.data();
+        for (size_t i = 0; i < face_size; ++i) {
+            if (!fi[i] || !bi[i] || !(conn[i] >= low_threshold)) continue;
+            const id_pair<ID> pair = std::minmax(fi[i], bi[i]);
+            if (conn[i] >= high_threshold) {
+                if (fi[i] != fo[i] || bi[i] != bo[i])
+                    throw std::runtime_error("Inconsistent plateau across chunk faces");
+                same.push_back(pair);
+                continue;
             }
-            if (a == *it) {
-                return std::distance(segids.begin(), it);
-            } else {
-                std::cerr << "Should not happen, face element does not exist: " << a << std::endl;
-                std::abort();
+            if (fo[i] || bo[i]) {
+                const ID inner = fo[i] ? fi[i] : bi[i];
+                const ID outer = fo[i] ? fo[i] : bo[i];
+                if (inner != outer || (descent[inner] != high_threshold && descent[inner] != conn[i]))
+                    throw std::runtime_error("Inconsistent descent across chunk faces");
+                descent[inner] = conn[i];
             }
-            });
-
-    std::transform(std::execution::par, fo.begin(), fo.end(), vfo.begin(), [&segids](ID a){
-            auto it = std::lower_bound(segids.begin(), segids.end(), a);
-            if (it == segids.end()) {
-                std::cerr << "Should not happen, face element does not exist: " << a << std::endl;
-                std::abort();
-            }
-            if (a == *it) {
-                return std::distance(segids.begin(), it);
-            } else {
-                std::cerr << "Should not happen, face element does not exist: " << a << std::endl;
-                std::abort();
-            }
-            });
-
-    std::transform(std::execution::par, bi.begin(), bi.end(), vbi.begin(), [&segids](ID a){
-            auto it = std::lower_bound(segids.begin(), segids.end(), a);
-            if (it == segids.end()) {
-                std::cerr << "Should not happen, face element does not exist: " << a << std::endl;
-                std::abort();
-            }
-            if (a == *it) {
-                return std::distance(segids.begin(), it);
-            } else {
-                std::cerr << "Should not happen, face element does not exist: " << a << std::endl;
-                std::abort();
-            }
-            });
-
-    std::transform(std::execution::par, bo.begin(), bo.end(), vbo.begin(), [&segids](ID a){
-            auto it = std::lower_bound(segids.begin(), segids.end(), a);
-            if (it == segids.end()) {
-                std::cerr << "Should not happen, face element does not exist: " << a << std::endl;
-                std::abort();
-            }
-            if (a == *it) {
-                return std::distance(segids.begin(), it);
-            } else {
-                std::cerr << "Should not happen, face element does not exist: " << a << std::endl;
-                std::abort();
-            }
-            });
-
-}
-    for (size_t idx = 0; idx != face_size; idx++) {
-        if ( vfi[idx] && vbi[idx] ) {
-            bool needs_an_edge = false;
-            //std::cout << "id: " << fi[idx] << ", id: " << bi[idx] << std::endl;
-            id_pair<size_t> xp = std::minmax(vfi[idx], vbi[idx]);
-            if ( conn[idx] >= low_threshold ) {
-                if ( vfo[idx] ) {
-                    if (vfi[idx] != vfo[idx]) {
-                        std::cerr << "something is wrong in fo" << std::endl;
-                        std::abort();
-                    }
-                    if ( conn[idx] >= high_threshold ) {
-                        if (vbi[idx] != vbo[idx]) {
-                            std::cerr << "something is wrong in merge" << std::endl;
-                            std::abort();
-                        }
-                        same.push_back(xp);
-                    } else {
-                        needs_an_edge = true;
-                        if (descent[vfi[idx]] != high_threshold && descent[vfi[idx]] != conn[idx]) {
-                            std::cerr << "This should not happen in a" << std::endl;
-                            std::cerr << idx << " " << segids[vfi[idx]] << " " << segids[vbi[idx]] << std::endl;
-                            std::cerr << descent[vfi[idx]] << " " << conn[idx] << std::endl;
-                            std::abort();
-                        }
-                        descent[vfi[idx]] = conn[idx];
-                    }
-                } else if ( vbo[idx] ) {
-                    if (vbi[idx] != vbo[idx]) {
-                        std::cerr << "something is wrong in bo" << std::endl;
-                        std::abort();
-                    }
-                    if ( conn[idx] >= high_threshold ) {
-                        if (vfi[idx] != vfo[idx]) {
-                            std::cerr << "something is wrong in merge" << std::endl;
-                            std::abort();
-                        }
-                        same.push_back(xp);
-                    } else {
-                        needs_an_edge = true;
-                        if (descent[vbi[idx]] != high_threshold && descent[vbi[idx]] != conn[idx]) {
-                            std::cerr << "This should not happen in b" << std::endl;
-                            std::cerr << segids[vfi[idx]] << " " << segids[vbi[idx]] << std::endl;
-                            std::cerr << descent[vbi[idx]] << " " << conn[idx] << std::endl;
-                            std::abort();
-                        }
-                        descent[vbi[idx]] = conn[idx];
-                    }
-                } else {
-                    if (conn[idx] >= high_threshold) {
-                        std::cerr << "something is wrong in edge" << std::endl;
-                        std::abort();
-                    }
-                    needs_an_edge = true;
-                }
-                if (needs_an_edge) {
-                    F & f = edges[xp];
-                    if (f < conn[idx]) {
-                        f = conn[idx];
-                    }
-                }
-            }
+            auto& weight = edges[pair];
+            weight = std::max(weight, conn[i]);
         }
     }
-    free_container(vfi);
-    free_container(vfo);
-    free_container(vbi);
-    free_container(vbo);
     end = clock();
     elapsed_secs = double(end - begin) / CLOCKS_PER_SEC;
 
@@ -253,33 +113,15 @@ process_chunk_borders(size_t face_size, std::vector<std::pair<ID, size_t> > & si
 
     std::cout << edges.size() << " edges and " << same.size() << " mergers" << std::endl;
     begin = clock();
-    auto rg = load_dend<seg_t, aff_t>(dend_size);
+    auto rg = consume<std::tuple<F, ID, ID>>("dend.data", dend_size);
     end = clock();
     elapsed_secs = double(end - begin) / CLOCKS_PER_SEC;
     std::cout << "load dend in " << elapsed_secs << " seconds" << std::endl;
 
-    std::for_each(std::execution::par, std::begin(rg), std::end(rg), [&segids](auto & a) {
-            auto it = std::lower_bound(segids.begin(), segids.end(), std::get<1>(a));
-            if (it == segids.end()) {
-                std::cerr << "Should not happen, rg element does not exist: " << std::get<1>(a) << std::endl;
-                std::abort();
-            }
-            if (std::get<1>(a) == *it) {
-                std::get<1>(a) = std::distance(segids.begin(), it);
-            } else {
-                std::abort();
-            }
-            it = std::lower_bound(segids.begin(), segids.end(), std::get<2>(a));
-            if (it == segids.end()) {
-                std::cerr << "Should not happen, rg element does not exist: " << std::get<2>(a) << std::endl;
-                std::abort();
-            }
-            if (std::get<2>(a) == *it) {
-                std::get<2>(a) = std::distance(segids.begin(), it);
-            } else {
-                std::abort();
-            }
-        });
+    std::for_each(std::execution::par, rg.begin(), rg.end(), [&](auto& edge) {
+        std::get<1>(edge) = local_id(std::get<1>(edge));
+        std::get<2>(edge) = local_id(std::get<2>(edge));
+    });
 
     begin = clock();
     for (auto & kv : edges) {
@@ -406,9 +248,6 @@ process_chunk_borders(size_t face_size, std::vector<std::pair<ID, size_t> > & si
     elapsed_secs = double(end - begin) / CLOCKS_PER_SEC;
     std::cout << "generate remap in " << elapsed_secs << " seconds" << std::endl;
 
-    MapContainer<size_t, std::set<size_t> > in_rg;
-
-    region_graph<ID,F> unique_rg;
     region_graph<ID,F> new_rg;
 
     begin = clock();
@@ -424,18 +263,14 @@ process_chunk_borders(size_t face_size, std::vector<std::pair<ID, size_t> > & si
             || ((std::get<1>(a) == std::get<1>(b)) && (std::get<2>(a) < std::get<2>(b))) \
             || ((std::get<1>(a) == std::get<1>(b)) && (std::get<2>(a) == std::get<2>(b)) && (std::get<0>(a) > std::get<0>(b))); });
 
-    std::unique_copy(std::execution::par, std::begin(res_rg), std::end(res_rg), std::back_inserter(unique_rg), [](auto & a, auto & b) {return (std::get<1>(a) == std::get<1>(b) && std::get<2>(a) == std::get<2>(b));});
+    auto last = std::unique(res_rg.begin(), res_rg.end(), [](const auto& a, const auto& b) {
+        return std::get<1>(a) == std::get<1>(b) && std::get<2>(a) == std::get<2>(b);
+    });
+    res_rg.erase(last, res_rg.end());
+    std::stable_sort(std::execution::par, res_rg.begin(), res_rg.end(),
+                     [](const auto& a, const auto& b) { return std::get<0>(a) > std::get<0>(b); });
 
-    std::stable_sort(std::execution::par, std::begin(unique_rg), std::end(unique_rg), [](auto & a, auto & b) {return std::get<0>(a) > std::get<0>(b);});
-    //rank_t rank_mst_map;
-    //parent_t parent_mst_map;
-
-    //boost::associative_property_map<rank_t> rank_mst_pmap(rank_mst_map);
-    //boost::associative_property_map<parent_t> parent_mst_pmap(parent_mst_map);
-
-    //boost::disjoint_sets<boost::associative_property_map<rank_t>, boost::associative_property_map<parent_t> > mst(rank_mst_pmap, parent_mst_pmap);
-
-    for ( auto& it: unique_rg )
+    for (const auto& it : res_rg)
     {
         ID s1 = std::get<1>(it);
         ID s2 = std::get<2>(it);
@@ -454,7 +289,6 @@ process_chunk_borders(size_t face_size, std::vector<std::pair<ID, size_t> > & si
 
     auto d = write_vector(str(boost::format("dend_%1%.data") % tag), new_rg);
     free_container(res_rg);
-    free_container(in_rg);
     free_container(new_rg);
     free_container(rank);
     free_container(parent);
@@ -485,15 +319,11 @@ process_chunk_borders(size_t face_size, std::vector<std::pair<ID, size_t> > & si
         std::abort();
     }
 
-    auto remap_vector = load_remaps<ID>(remap_size);
-    std::for_each(std::execution::par, std::begin(remap_vector), std::end(remap_vector), [&segids](auto & a) {
-            auto it = std::lower_bound(segids.begin(), segids.end(), a.second);
-            if (a.second == *it) {
-                a.second = std::distance(segids.begin(), it);
-            } else {
-                std::abort();
-            }
-            });
+    auto remap_vector = consume<std::pair<ID, ID>>("ongoing.data", remap_size);
+    std::stable_sort(std::execution::par, remap_vector.begin(), remap_vector.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::for_each(std::execution::par, remap_vector.begin(), remap_vector.end(),
+                  [&](auto& pair) { pair.second = local_id(pair.second); });
 
     MapContainer<ID, ID> reps;
 
@@ -591,85 +421,36 @@ process_chunk_borders(size_t face_size, std::vector<std::pair<ID, size_t> > & si
 template<typename T>
 void mark_border_supervoxels(std::vector<std::pair<T, size_t> > & sizes, const std::array<bool,6> & boundary_flags, const std::array<size_t, 6> & face_dims, const std::string & tag)
 {
-    using traits = watershed_traits<T>;
-    for (size_t i = 0; i != 6; i++) {
-        if (!boundary_flags[i]) {
-            auto fn = str(boost::format("seg_i_%1%_%2%.data") % i % tag);
-            std::cout << "loading: " << fn << std::endl;
-            MMArray<T, 1> face_array(fn,std::array<size_t, 1>({face_dims[i]}));
-            auto face_data = face_array.data();
-            std::vector<T> boundary_segs(face_data.begin(), face_data.end());
-            if (!face_array.close()) {
-                std::cerr << "Failed to close the file" << std::endl;
-                std::abort();
-            }
-            std::stable_sort(std::execution::par, boundary_segs.begin(), boundary_segs.end());
-            std::for_each(std::execution::par, sizes.begin(), sizes.end(), [&boundary_segs](auto & p) {
-                    if (p.first != 0) {
-                        auto newid = std::lower_bound(boundary_segs.begin(), boundary_segs.end(), p.first);
-                        if (*newid == p.first) {
-                            p.second |= traits::on_border;
-                        }
-                    }
-                }
-            );
-            //for (size_t j = 0; j != face_dims[i]; j++) {
-            //    if (sizes.count(face_data[j]) != 0 && face_data[j]!=0) {
-            //        sizes[face_data[j]] |= traits::on_border;
-            //    } else {
-            //        if (face_data[j] != 0) {
-            //            std::cout << "supervoxels does not exist" << std::endl;
-            //        }
-            //    }
-            //}
-        }
+    for (size_t i = 0; i < 6; ++i) {
+        if (boundary_flags[i]) continue;
+        auto fn = str(boost::format("seg_i_%1%_%2%.data") % i % tag);
+        MMArray<T, 1> face(fn, {face_dims[i]});
+        const auto data = face.data();
+        std::vector<T> ids(data.begin(), data.end());
+        std::sort(std::execution::par, ids.begin(), ids.end());
+        std::for_each(std::execution::par, sizes.begin(), sizes.end(), [&](auto& p) {
+            if (p.first && std::binary_search(ids.begin(), ids.end(), p.first))
+                p.second |= watershed_traits<T>::on_border;
+        });
     }
-    //std::cout << "check supervoxel: 240854 " << sizes[240854] << std::endl;
-    //std::cout << "check supervoxel: 240855 " << sizes[240855] << std::endl;
 }
 
 template<typename T>
-void update_border_supervoxels(const std::vector<std::pair<T, T> > & remaps, const std::array<bool,6> & boundary_flags, const std::array<size_t, 6> & face_dims, const std::string & tag)
+void update_border_supervoxels(const std::vector<std::pair<T, T>>& remaps,
+                               const std::array<bool,6>& boundary_flags,
+                               const std::array<size_t,6>& face_dims, const std::string& tag)
 {
-    for (size_t i = 0; i != 6; i++) {
-        if (!boundary_flags[i]) {
-            auto fi = str(boost::format("seg_i_%1%_%2%.data") % i % tag);
-            std::cout << "update: " << fi << ",size:" << face_dims[i] << std::endl;
-            MMArray<T, 1> face_i_array(fi,std::array<size_t, 1>({face_dims[i]}));
-            auto face_i_data = face_i_array.data();
-            std::vector<T> face_i_vector(face_i_data.begin(), face_i_data.end());
-            if (!face_i_array.close()) {
-                std::cerr << "Failed to close the file" << std::endl;
-                std::abort();
-            }
-            std::for_each(std::execution::par, face_i_vector.begin(), face_i_vector.end(), [&remaps](size_t & a) {
-                    auto newid = std::lower_bound(remaps.begin(), remaps.end(), a, [](auto & x, auto & y){
-                            return x.first < y;
-                            });
-                    if (newid != remaps.end() && a == newid->first) {
-                        a = newid->second;
-                    }
+    for (size_t i = 0; i < 6; ++i) {
+        if (boundary_flags[i]) continue;
+        for (char side : {'i', 'o'}) {
+            auto fn = str(boost::format("seg_%1%_%2%_%3%.data") % side % i % tag);
+            MMArray<T, 1> face(fn, {face_dims[i]});
+            auto data = face.data();
+            std::for_each(std::execution::par, data.data(), data.data() + face_dims[i], [&](T& id) {
+                auto it = std::lower_bound(remaps.begin(), remaps.end(), id,
+                                           [](const auto& p, T value) { return p.first < value; });
+                if (it != remaps.end() && it->first == id) id = it->second;
             });
-            write_vector(fi, face_i_vector);
-
-            auto fo = str(boost::format("seg_o_%1%_%2%.data") % i % tag);
-            std::cout << "update: " << fo << ",size:" << face_dims[i] << std::endl;
-            MMArray<T, 1> face_o_array(fo,std::array<size_t, 1>({face_dims[i]}));
-            auto face_o_data = face_o_array.data();
-            std::vector<T> face_o_vector(face_o_data.begin(), face_o_data.end());
-            if (!face_o_array.close()) {
-                std::cerr << "Failed to close the file" << std::endl;
-                std::abort();
-            }
-            std::for_each(std::execution::par, face_o_vector.begin(), face_o_vector.end(), [&remaps](size_t & a) {
-                    auto newid = std::lower_bound(remaps.begin(), remaps.end(), a, [](auto & x, auto & y){
-                            return x.first < y;
-                            });
-                    if (newid != remaps.end() && a == newid->first) {
-                        a = newid->second;
-                    }
-            });
-            write_vector(fo, face_o_vector);
         }
     }
 }
@@ -686,10 +467,10 @@ int main(int argc, char* argv[])
     std::string dt(argv[5]);
     std::cout << "thresholds: "<< ht << " " << lt << " " << st << " " << dt << std::endl;
     const char * tag = argv[6];
-    auto high_threshold = read_float<aff_t>(ht);
-    auto low_threshold = read_float<aff_t>(lt);
-    auto size_threshold = read_int(st);
-    auto dust_threshold = read_int(dt);
+    auto high_threshold = read_affinity(ht);
+    auto low_threshold = read_affinity(lt);
+    auto size_threshold = std::stoi(st);
+    auto dust_threshold = std::stoi(dt);
     param_file >> xdim >> ydim >> zdim;
     std::cout << xdim << " " << ydim << " " << zdim << std::endl;
     std::array<bool,6> flags({true,true,true,true,true,true});
@@ -721,7 +502,7 @@ int main(int argc, char* argv[])
 
     std::cout << "supervoxel id offset:" << face_size << " " << counts << " " << dend_size << std::endl;
     clock_t begin = clock();
-    auto sizes = load_sizes<seg_t>(counts);
+    auto sizes = consume<std::pair<seg_t, size_t>>("counts.data", counts);
     clock_t end = clock();
     double elapsed_secs = double(end - begin) / CLOCKS_PER_SEC;
     std::cout << "load size in " << elapsed_secs << " seconds" << std::endl;
@@ -737,10 +518,8 @@ int main(int argc, char* argv[])
 
     std::tie(remaps, c, d) = process_chunk_borders<seg_t, aff_t>(face_size, sizes, dend_size, high_threshold, low_threshold, size_threshold, dust_threshold, tag, remap_size, ac_offset);
     update_border_supervoxels(remaps, flags, std::array<size_t, 6>({ydim*zdim, xdim*zdim, xdim*ydim, ydim*zdim, xdim*zdim, xdim*ydim}), tag);
-    //auto m = write_remap(remaps, tag);
     std::vector<size_t> meta({xdim,ydim,zdim,c,d,0});
     write_vector(str(boost::format("meta_%1%.data") % tag), meta);
     std::cout << "num of sv:" << c << std::endl;
     std::cout << "size of rg:" << d << std::endl;
-    //std::cout << "num of remaps:" << m << std::endl;
 }

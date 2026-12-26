@@ -1,132 +1,77 @@
 #pragma once
 
-#include "types.hpp"
 #include "edge_score.hpp"
+#include "types.hpp"
 #include "utils.hpp"
 
-#include <cstddef>
-#include <iostream>
-#include <vector>
-
-template<typename F, EdgeScoreMode Mode>
-struct EdgeAccumulator {
-    F value = F(0);
-    size_t count = 0;
-    bool empty() const { return count == 0; }
-    void push_back(F a) {
-        if constexpr (Mode == EdgeScoreMode::MAX) {
-            if (!count || value < a) value = a;
-        } else {
-            value = value + a;
-        }
-        ++count;
-    }
-    F score(const EdgeScoreConfig&) {
-        if constexpr (Mode == EdgeScoreMode::MAX) return value;
-        else return value / static_cast<F>(count);
-    }
-};
-
-template<typename F>
-struct EdgeAccumulator<F, EdgeScoreMode::PERCENTILE> : std::vector<F> {
-    F score(const EdgeScoreConfig& cfg) { return compute_edge_score(*this, cfg); }
-};
-
-template<EdgeScoreMode Mode, typename ID, typename F, typename L>
-inline region_graph<ID,F>
-get_region_graph_impl( const affinity_graph_ptr<F>& aff_ptr,
-                  const volume_ptr<ID> seg_ptr,
-                  std::size_t max_segid, const L& lowv, const std::array<bool,6> & boundary_flags,
-                  const EdgeScoreConfig& score_cfg = EdgeScoreConfig())
+template<typename ID, typename F>
+region_graph<ID,F> get_region_graph(const affinity_graph<F>& aff, const volume<ID>& seg,
+                                    size_t basins, const std::array<bool,6>& flags,
+                                    const EdgeScoreConfig& cfg)
 {
-    using affinity_t = F;
-    using id_pair = std::pair<ID,ID>;
-    affinity_t low  = static_cast<affinity_t>(lowv);
-
-    std::ptrdiff_t xdim = aff_ptr->shape()[0];
-    std::ptrdiff_t ydim = aff_ptr->shape()[1];
-    std::ptrdiff_t zdim = aff_ptr->shape()[2];
-
-    volume<ID>& seg = *seg_ptr;
-    affinity_graph<F> aff = *aff_ptr;
-
-    region_graph<ID,F> rg;
-
-    std::vector<id_pair> pairs;
-
+    region_graph<ID,F> edges;
+    const auto shape = seg.shape();
     memory_marker("graph: fill begin");
-    std::vector<MapContainer<ID, EdgeAccumulator<F, Mode>>> edges(max_segid);
-    for (auto & h : edges) {
-        h.reserve(10);
-    }
 
-    for ( std::ptrdiff_t z = 1; z < zdim - 1; ++z )
-        for ( std::ptrdiff_t y = 1; y < ydim - 1; ++y )
-            for ( std::ptrdiff_t x = 1; x < xdim - 1; ++x )
-            {
-                if ( (x > boundary_flags[0]) && seg[x][y][z] && seg[x-1][y][z] && seg[x][y][z] != seg[x-1][y][z])
-                {
-                    auto p = std::minmax(seg[x][y][z], seg[x-1][y][z]);
-                    auto& vec = edges[p.first][p.second];
-                    if (vec.empty()) {
-                        pairs.push_back(p);
-                    }
-                    vec.push_back(aff[x][y][z][0]);
-                }
-                if ( (y > boundary_flags[1]) && seg[x][y][z] && seg[x][y-1][z] && seg[x][y][z] != seg[x][y-1][z])
-                {
-                    auto p = std::minmax(seg[x][y][z], seg[x][y-1][z]);
-                    auto& vec = edges[p.first][p.second];
-                    if (vec.empty()) {
-                        pairs.push_back(p);
-                    }
-                    vec.push_back(aff[x][y][z][1]);
-                }
-                if ( (z > boundary_flags[2]) && seg[x][y][z] && seg[x][y][z-1] && seg[x][y][z] != seg[x][y][z-1])
-                {
-                    auto p = std::minmax(seg[x][y][z], seg[x][y][z-1]);
-                    auto& vec = edges[p.first][p.second];
-                    if (vec.empty()) {
-                        pairs.push_back(p);
-                    }
-                    vec.push_back(aff[x][y][z][2]);
-                }
+    // Link hash collisions by index so edges stay in first-contact order for ties.
+    auto fill = [&]<typename Index>() {
+        constexpr Index end = std::numeric_limits<Index>::max();
+        std::vector<Index> heads(2 * basins + 1, end), next;
+        std::vector<size_t> counts;
+        std::vector<std::vector<F>> samples;
+
+        auto add = [&](ID a, ID b, F value) {
+            if (!b || a == b) return;
+            if (a > b) std::swap(a, b);
+            auto& head = heads[HashFunction<id_pair<ID>>{}({a, b}) % heads.size()];
+            Index i = head;
+            while (i != end && (std::get<1>(edges[i]) != a || std::get<2>(edges[i]) != b))
+                i = next[i];
+
+            if (i == end) {
+                i = static_cast<Index>(edges.size());
+                next.push_back(head);
+                head = i;
+                edges.emplace_back(cfg.mode == EdgeScoreMode::MAX ? value : F(0), a, b);
+                if (cfg.mode == EdgeScoreMode::MEAN) counts.push_back(0);
+                if (cfg.mode == EdgeScoreMode::PERCENTILE) samples.emplace_back();
             }
+            auto& score = std::get<0>(edges[i]);
+            switch (cfg.mode) {
+                case EdgeScoreMode::MAX: score = std::max(score, value); break;
+                case EdgeScoreMode::MEAN: score += value; ++counts[i]; break;
+                case EdgeScoreMode::PERCENTILE: samples[i].push_back(value); break;
+            }
+        };
 
-    memory_marker("graph: fill end / score begin");
-    for ( const auto& p : pairs)
-    {
-        auto& affs = edges[p.first][p.second];
-        F score = affs.score(score_cfg);
-        rg.emplace_back(score, p.first, p.second);
-    }
+        for (size_t z = 1; z < shape[2]-1; ++z)
+            for (size_t y = 1; y < shape[1]-1; ++y)
+                for (size_t x = 1; x < shape[0]-1; ++x) {
+                    const ID a = seg[x][y][z];
+                    if (!a) continue;
+                    if (x > flags[0]) add(a, seg[x-1][y][z], aff[x][y][z][0]);
+                    if (y > flags[1]) add(a, seg[x][y-1][z], aff[x][y][z][1]);
+                    if (z > flags[2]) add(a, seg[x][y][z-1], aff[x][y][z][2]);
+                }
 
-    memory_marker("graph: score end");
-    free_container(edges);
-    free_container(pairs);
-    std::cout << "Region graph size: " << rg.size() << std::endl;
+        memory_marker("graph: fill end / score begin");
+        for (size_t i = 0; i < counts.size(); ++i)
+            std::get<0>(edges[i]) /= static_cast<F>(counts[i]);
+        for (size_t i = 0; i < samples.size(); ++i)
+            std::get<0>(edges[i]) = percentile_score(samples[i], cfg.percentile);
+    };
 
+    // Each voxel contributes at most three contacts. The end sentinel needs one slot.
+    if (seg.num_elements() <= UINT32_MAX / 3)
+        fill.template operator()<uint32_t>();
+    else
+        fill.template operator()<size_t>();
+
+    std::cout << "Region graph size: " << edges.size() << std::endl;
     memory_marker("graph: sort begin");
-    std::stable_sort(std::begin(rg), std::end(rg), [](auto & a, auto & b) { return std::get<0>(a) > std::get<0>(b); });
+    std::stable_sort(edges.begin(), edges.end(), [](const auto& a, const auto& b) {
+        return std::get<0>(a) > std::get<0>(b);
+    });
     memory_marker("graph: sort end");
-
-    std::cout << "Sorted" << std::endl;
-    return rg;
-}
-
-template<typename ID, typename F, typename L>
-inline region_graph<ID,F>
-get_region_graph(const affinity_graph_ptr<F>& aff, const volume_ptr<ID>& seg,
-                 size_t max_segid, const L& low, const std::array<bool,6>& flags,
-                 const EdgeScoreConfig& cfg = EdgeScoreConfig())
-{
-    switch (cfg.mode) {
-        case EdgeScoreMode::MAX:
-            return get_region_graph_impl<EdgeScoreMode::MAX>(aff, seg, max_segid, low, flags, cfg);
-        case EdgeScoreMode::MEAN:
-            return get_region_graph_impl<EdgeScoreMode::MEAN>(aff, seg, max_segid, low, flags, cfg);
-        case EdgeScoreMode::PERCENTILE:
-            return get_region_graph_impl<EdgeScoreMode::PERCENTILE>(aff, seg, max_segid, low, flags, cfg);
-    }
-    throw std::invalid_argument("Unknown edge score mode");
+    return edges;
 }

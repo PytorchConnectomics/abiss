@@ -10,12 +10,9 @@ public:
     RemapTable(size_t data_size)
         : m_globalMap(data_size) {}
 
-    T globalID(const T & id) const {
-        if (m_globalMap.count(id) > 0) {
-            return m_globalMap.at(id);
-        } else {
-            return id;
-        }
+    T globalID(T id) const {
+        const auto it = m_globalMap.find(id);
+        return it == m_globalMap.end() ? id : it->second;
     }
 
     void updateRemap(const T & s, const T & t) {

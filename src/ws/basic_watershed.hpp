@@ -15,43 +15,24 @@
     CW_FOR_2( type, v1, f1, t1, v2, f2, t2 )                    \
         for ( type v3 = f3; v3 < t3; ++v3 )
 
-template< typename ID, typename Q, typename F, typename L, typename H >
-inline std::tuple< volume_ptr<ID>, std::vector<std::size_t> >
-watershed( const affinity_graph_ptr<F>& aff_ptr, const L& lowv, const H& highv , const std::array<bool,6> & boundary_flags)
+template<typename Q, typename ID, typename F>
+std::vector<size_t> watershed(const affinity_graph<F>& aff, volume<ID>& seg, F low, F high,
+                              const std::array<bool,6>& boundary_flags)
 {
-    using affinity_t = F;
-    using id_t       = ID;
-    using traits     = watershed_traits<id_t>;
+    using traits = watershed_traits<ID>;
     using index = std::ptrdiff_t;
+    const index xdim = seg.shape()[0];
+    const index ydim = seg.shape()[1];
+    const index zdim = seg.shape()[2];
+    const index size = seg.num_elements();
+    ID* seg_raw = seg.data();
 
-    affinity_t low  = static_cast<affinity_t>(lowv);
-    affinity_t high = static_cast<affinity_t>(highv);
-
-    index xdim = aff_ptr->shape()[0];
-    index ydim = aff_ptr->shape()[1];
-    index zdim = aff_ptr->shape()[2];
-
-    index size = xdim * ydim * zdim;
-
-    std::tuple< volume_ptr<id_t>, std::vector<std::size_t> > result
-        ( volume_ptr<id_t>( new volume<id_t>(boost::extents[xdim][ydim][zdim],
-                                           boost::fortran_storage_order())),
-          std::vector<std::size_t>(1) );
-
-    auto& counts = std::get<1>(result);
-    counts[0] = 0;
-
-    affinity_graph<F>& aff = *aff_ptr;
-    volume<id_t>&      seg = *std::get<0>(result);
-
-    id_t* seg_raw = seg.data();
-
-    const id_t front_x_border = boundary_flags[0] ? 0x0 : 0x08;
-    const id_t front_y_border = boundary_flags[1] ? 0x0 : 0x10;
-    const id_t front_z_border = boundary_flags[2] ? 0x0 : 0x20;
-    const id_t back_x_border  = boundary_flags[3] ? 0x0 : 0x01;
-    const id_t back_y_border  = boundary_flags[4] ? 0x0 : 0x02;
-    const id_t back_z_border  = boundary_flags[5] ? 0x0 : 0x04;
+    const ID front_x_border = boundary_flags[0] ? 0x0 : 0x08;
+    const ID front_y_border = boundary_flags[1] ? 0x0 : 0x10;
+    const ID front_z_border = boundary_flags[2] ? 0x0 : 0x20;
+    const ID back_x_border  = boundary_flags[3] ? 0x0 : 0x01;
+    const ID back_y_border  = boundary_flags[4] ? 0x0 : 0x02;
+    const ID back_z_border  = boundary_flags[5] ? 0x0 : 0x04;
 
     CW_FOR_2( index, z, 1, zdim-1, y, 1, ydim-1 )
     {
@@ -73,7 +54,7 @@ watershed( const affinity_graph_ptr<F>& aff_ptr, const L& lowv, const H& highv ,
 
     CW_FOR_3( index, z, 1, zdim-1, y, 1, ydim-1, x, 1, xdim-1 )
     {
-        id_t& id = seg[x][y][z] = 0;
+        ID& id = seg[x][y][z] = 0;
 
         F negx = (x>boundary_flags[0]) ? aff[x][y][z][0] : low;
         F negy = (y>boundary_flags[1]) ? aff[x][y][z][1] : low;
@@ -97,93 +78,52 @@ watershed( const affinity_graph_ptr<F>& aff_ptr, const L& lowv, const H& highv ,
 
 
     const index dir[6] = { -1, -xdim, -xdim*ydim, 1, xdim, xdim*ydim };
-    const id_t dirmask[6]  = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20 };
-    const id_t idirmask[6] = { 0x08, 0x10, 0x20, 0x01, 0x02, 0x04 };
+    const ID dirmask[6]  = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20 };
+    const ID idirmask[6] = { 0x08, 0x10, 0x20, 0x01, 0x02, 0x04 };
 
-    id_t next_id = 1;
+    ID next_id = 1;
     {
         memory_marker("watershed: bfs begin");
         std::vector<Q> bfs;
-        index  bfs_index = 0;
-        index  bfs_start = 0;
-        index  bfs_end   = 0;
-
+        constexpr ID queued = 0x40;
         CW_FOR_3( index, iz, 1, zdim-1, iy, 1, ydim-1, ix, 1, xdim-1 )
         {
-            index idx = &seg[ix][iy][iz] - seg_raw;
+            const index idx = &seg[ix][iy][iz] - seg_raw;
+            if (seg_raw[idx] & traits::high_bit) continue;
+            if (!seg_raw[idx]) {
+                seg_raw[idx] = traits::high_bit;
+                continue;
+            }
 
-            if ( !(seg_raw[ idx ] & traits::high_bit) )
-            {
-                bfs.clear();
-                bfs_start = bfs_index = bfs_end = 0;
-                bfs.push_back(static_cast<Q>(idx));
-                ++bfs_end;
-                if (seg_raw[idx] == 0) {
-                    seg_raw[idx] |= traits::high_bit;
-                    bfs_start = bfs_end;
-                    bfs_index = bfs_end;
-                } else {
-                    seg_raw[ idx ] |= 0x40;
-                }
-
-                while ( bfs_index != bfs_end )
-                {
-                    index y = bfs[ bfs_index++ ];
-
-                    for ( index d = 0; d < 6; ++d )
-                    {
-                        if ( seg_raw[ y ] & dirmask[ d ] )
-                        {
-                            index z = y + dir[ d ];
-
-                            if ( seg_raw[ z ] & traits::high_bit )
-                            {
-                                const id_t seg_id = seg_raw[ z ];
-                                while ( bfs_start != bfs_end )
-                                {
-                                    seg_raw[ bfs[ bfs_start++ ] ] = seg_id;
-                                }
-                                bfs_index = bfs_end;
-                                d = 6; // (break)
-                            }
-                            else if ( !( seg_raw[ z ] & 0x40) )
-                            {
-                                seg_raw[ z ] |= 0x40;
-                                if ( !( seg_raw[ z ] & idirmask[ d ] ) )  // dfs now
-                                {
-                                    bfs_index = bfs_end;
-                                    d = 6; // (break)
-                                }
-                                bfs.push_back(static_cast<Q>(z));
-                                ++bfs_end;
-                            }
-                        }
+            bfs.clear();
+            bfs.push_back(static_cast<Q>(idx));
+            seg_raw[idx] |= queued;
+            ID label = 0;
+            size_t cursor = 0;
+            while (cursor < bfs.size() && !label) {
+                const index y = bfs[cursor++];
+                for (index d = 0; d < 6; ++d) {
+                    if (!(seg_raw[y] & dirmask[d])) continue;
+                    const index z = y + dir[d];
+                    if (seg_raw[z] & traits::high_bit) {
+                        label = seg_raw[z];
+                        break;
                     }
-                }
-
-                if ( bfs_start != bfs_end )
-                {
-                    // The ONLY capacity limit of an ID type here: a finished
-                    // voxel holds `high_bit | segment id`, so ids must stay
-                    // below high_bit. Voxel positions are `index`
-                    // (ptrdiff_t), never ID, so the voxel COUNT is not
-                    // bounded by ID. Checked explicitly rather than with
-                    // assert(): an assert compiles out under -DNDEBUG, and an
-                    // id reaching high_bit would silently alias the flag bit.
-                    if ( next_id >= traits::mask )
-                    {
-                        std::cerr << "watershed: segment ids exhausted -- "
-                                  << (next_id-1) << " basins do not fit the "
-                                  << "ID type below its flag bit" << std::endl;
-                        std::abort();
+                    if (seg_raw[z] & queued) continue;
+                    seg_raw[z] |= queued;
+                    bfs.push_back(static_cast<Q>(z));
+                    if (!(seg_raw[z] & idirmask[d])) {
+                        cursor = bfs.size() - 1;
+                        break;
                     }
-                    while ( bfs_start != bfs_end )
-                    {
-                        seg_raw[ bfs[ bfs_start++ ] ] = traits::high_bit | next_id;
-                    }
-                    ++next_id;
                 }
             }
+            if (!label) {
+                if (next_id >= traits::mask)
+                    throw std::overflow_error("watershed: segment ids exhausted");
+                label = traits::high_bit | next_id++;
+            }
+            for (Q voxel : bfs) seg_raw[voxel] = label;
         }
         std::cout << "BFS capacity: " << bfs.capacity() << " elements of " << sizeof(Q)
                   << " bytes" << std::endl;
@@ -192,7 +132,7 @@ watershed( const affinity_graph_ptr<F>& aff_ptr, const L& lowv, const H& highv ,
 
     std::cout << "found: " << (next_id-1) << " components\n";
 
-    counts.resize(next_id,0);
+    std::vector<size_t> counts(next_id);
 
     for ( index idx = 0; idx < size; ++idx )
     {
@@ -255,5 +195,5 @@ watershed( const affinity_graph_ptr<F>& aff_ptr, const L& lowv, const H& highv ,
         }
     }
 
-    return result;
+    return counts;
 }

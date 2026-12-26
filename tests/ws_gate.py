@@ -99,7 +99,7 @@ def compare(left, right, layout, u32=False):
             av = np.fromfile(a[name], dtype=np.uint64)
             bv = np.fromfile(b[name], dtype=np.uint32)
             require(
-                np.array_equal(av.astype(np.uint32), bv),
+                np.array_equal(av, bv),
                 f"{name}: uint32 values mismatch",
             )
         else:

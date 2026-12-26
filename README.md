@@ -1,14 +1,37 @@
 # Abiss
 Affinity based image segmentation system, implementing algorithm described in https://arxiv.org/abs/2106.10795
 
-# Build
+See [decoding goals](goal.md) for the scope of this fork.
+
+## Build and test
+
 ```sh
-mkdir build && cd build
-cmake ..
-make
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_SIZE=ON
+cmake --build build -j 2
+ctest --test-dir build --output-on-failure
 ```
 
-# Nucleus instance guidance
+## Choosing label widths
+
+Use `ws` for 32-bit basin IDs. Its high bit marks finished voxels. The
+number of basins must stay below that bit, even when a chunk contains more
+than 2³¹ voxels. Use `ws64` for more basins at a cost of four extra bytes
+per voxel. Both binaries choose queue and graph index widths independently.
+
+For standalone decoding, append `--seg-dtype=uint32` to either command to
+halve the size of the raw label file. For example, this writes two segmentations
+using the same watershed and region graph.
+
+```sh
+build/ws param.txt aff.raw 0.95 0.05 20 0 crop max 0.2 0.4 --seg-dtype=uint32
+```
+
+The default is `uint64`. Keep it for the chunk pipeline, which reads 64-bit
+labels. Faces, counts, and graph IDs stay 64-bit. If the offset plus the
+largest compact label exceeds the selected width, the command exits with
+code 3 before writing that threshold. Earlier outputs remain valid.
+
+## Nucleus instance guidance
 
 ABISS can use an optional nucleus instance mask to constrain agglomeration. Set
 `NUC_PATH` in the pipeline JSON to an instance volume. `NUC_RATIO` gives its

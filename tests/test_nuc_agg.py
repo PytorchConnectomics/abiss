@@ -14,21 +14,18 @@ def wire(sid, state, nucleus_id=0, count=0, total=0):
     return struct.pack("<QBIQQ", sid, state, nucleus_id, count, total)
 
 
-def run_case(binary, records, sizes=(100, 100)):
+def run_case(binary, records, sizes=(100, 100), pairs=((100, 200),)):
     with tempfile.TemporaryDirectory(prefix="abiss-nuc-agg-") as name:
         path = Path(name)
         (path / "input_rg.data").write_bytes(
-            struct.pack("<QQfQ", 100, 200, 407.4, 420)
+            b"".join(struct.pack("<QQfQ", a, b, 407.4, 420) for a, b in pairs)
         )
         (path / "frozen.data").write_bytes(b"")
-        (path / "ns.data").write_bytes(
-            struct.pack("<QQQQ", 100, sizes[0], 200, sizes[1])
-        )
+        counts = b"".join(struct.pack("<QQQQ", a, sizes[0], b, sizes[1]) for a, b in pairs)
+        (path / "ns.data").write_bytes(counts)
         (path / "ongoing_semantic_labels.data").write_bytes(b"")
         (path / "ongoing_nuclei_labels.data").write_bytes(b"".join(records))
-        (path / "ongoing_seg_size.data").write_bytes(
-            struct.pack("<QQQQ", 100, sizes[0], 200, sizes[1])
-        )
+        (path / "ongoing_seg_size.data").write_bytes(counts)
         result = subprocess.run(
             [str(binary), "0.25", "input_rg.data", "frozen.data", "ns.data"],
             cwd=path,
@@ -77,6 +74,11 @@ def main():
 
     cuts, remaps = run_case(binary, [])
     assert cuts == b"" and len(remaps) == 16
+
+    pairs = [(100, 200), (300, 400)]
+    cuts, remaps = run_case(binary, [], pairs=pairs)
+    assert not cuts
+    assert sorted(tuple(sorted(edge)) for edge in struct.iter_unpack("<QQ", remaps)) == pairs
     print("test_nuc_agg: PASS")
     return 0
 

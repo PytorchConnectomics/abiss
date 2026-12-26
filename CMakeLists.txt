@@ -113,9 +113,6 @@ add_executable(evaluate
     src/seg/eval.cpp)
 add_executable(ws
     src/ws/atomic_chunk.cpp)
-# Same source as `ws`, built with a 64-bit internal watershed index so a single
-# chunk can exceed 2^31 voxels. `ws` itself is untouched; see the
-# WS_INTERNAL_SEG64 comment in src/ws/atomic_chunk.cpp.
 add_executable(ws64
     src/ws/atomic_chunk.cpp)
 target_compile_definitions(ws64 PRIVATE WS_INTERNAL_SEG64)
@@ -146,6 +143,10 @@ if(BUILD_TESTING)
     add_test(NAME nuc_extractor COMMAND test_nuc_extractor)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     add_test(
+        NAME ws_output
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ws_output.py
+                $<TARGET_FILE:ws> $<TARGET_FILE:ws64> $<TARGET_FILE:ws2> $<IF:$<BOOL:${DOUBLE}>,d,f>)
+    add_test(
         NAME nuc_agg_veto
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_nuc_agg.py
                 $<TARGET_FILE:agg>)
@@ -154,8 +155,5 @@ if(BUILD_TESTING)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_nuc_match.py
                 $<TARGET_FILE:match_chunks>)
 endif()
-#target_compile_definitions(agg PRIVATE FINAL PRIVATE EXTRA)
-#target_compile_definitions(agg_overlap PRIVATE OVERLAPPED PRIVATE FINAL PRIVATE EXTRA)
-#target_compile_definitions(agg_extra PRIVATE EXTRA)
 target_compile_definitions(agg PRIVATE FINAL)
 target_compile_definitions(agg_overlap PRIVATE OVERLAPPED PRIVATE FINAL)

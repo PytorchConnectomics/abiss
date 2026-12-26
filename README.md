@@ -11,6 +11,37 @@ cmake --build build -j 2
 ctest --test-dir build --output-on-failure
 ```
 
+## Decode a float16 HDF5 volume
+
+Use `scripts/decode_packed.py` with NumPy and h5py for a single global
+watershed and max-score merge. The input dataset `main` must have shape
+`(3, X, Y, Z)`. Each channel stores the affinity to the next voxel along
+X, Y or Z at the source voxel. The output is a new file with XYZ `uint64`
+labels in `main`.
+
+```sh
+python scripts/decode_packed.py raw_x1_ch0-1-2.h5 labels.h5 \
+    --binary build/ws_packed --scratch /tmp --threads 4 \
+    --high 0.8 --low 0.66 --size 2000000 --merge 0.3 --dust 0
+```
+
+For masked predictions, add `--mask mask.h5` with an XYZ dataset named
+`main`, or `--qc-tiles DIR` for the 27 packed XYZ masks `000.qc` through
+`222.qc` on the NISB grid. Both mask the source of each edge. To decode
+a cutout, add `--crop X Y Z NX NY NZ`. The cutout has closed boundaries.
+
+Choose `0 <= low < high <= 1`. Foreground requires an incident score
+above `low`. Edges at or above `high` always connect. A pair with score
+above `merge` can merge if either component is smaller than `size`.
+Set `--size 0` to keep watershed basins.
+
+Use disk-backed scratch. The decoder stages six bytes per voxel (72.9 GB
+for 3000 × 3000 × 1350) plus a packed run index and merge files. Lower
+`--slab-depth` to reduce HDF5 staging memory and `--threads` to reduce
+concurrent plane buffers. Neither setting splits the global watershed.
+Graph and queue memory depend on the data. The packed path supports fewer
+than 2³¹ basin IDs and strong component IDs, and up to 2³² − 1 region pairs.
+
 ## Choosing label widths
 
 Use `ws` for 32-bit basin IDs. Its high bit marks finished voxels. The

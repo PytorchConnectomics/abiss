@@ -116,6 +116,7 @@ add_executable(ws
 add_executable(ws64
     src/ws/atomic_chunk.cpp)
 target_compile_definitions(ws64 PRIVATE WS_INTERNAL_SEG64)
+add_executable(ws_packed src/ws/packed.cpp)
 add_executable(ws2
     src/ws/merge_chunks.cpp)
 add_executable(ws3
@@ -142,6 +143,13 @@ if(BUILD_TESTING)
     add_executable(test_nuc_extractor tests/test_nuc_extractor.cpp)
     add_test(NAME nuc_extractor COMMAND test_nuc_extractor)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    execute_process(COMMAND ${Python3_EXECUTABLE} -c "import h5py, numpy"
+                    RESULT_VARIABLE PACKED_PYTHON_STATUS ERROR_QUIET)
+    if(PACKED_PYTHON_STATUS EQUAL 0)
+        add_test(NAME ws_packed_output
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ws_packed.py
+                    $<TARGET_FILE:ws64> $<TARGET_FILE:ws_packed> $<IF:$<BOOL:${DOUBLE}>,d,f>)
+    endif()
     add_test(
         NAME ws_output
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ws_output.py
